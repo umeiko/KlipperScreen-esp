@@ -138,7 +138,7 @@
 逻辑分辨率 **800×480**。
 
 - 主控：ESP32-S3，16MB Flash + PSRAM（双帧缓冲 2×768KB 放在 PSRAM）
-- 显示：ST7262 RGB 并口（RGB565），PCLK **必须 16MHz**；自研 rgb44 驱动
+- ST7262 RGB 并口屏采用 RGB565 和 rgb44 驱动，PCLK 固定为 **14.5 MHz**。详见[显示排障记录](../jc8048w550-rgb-display-guide.md#13-issue-10)。
 - 触摸：GT911 电容屏，I2C0，轮询无 INT，无需校准
 - 背光：GPIO2，高电平点亮
 

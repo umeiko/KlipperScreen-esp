@@ -134,8 +134,7 @@ static void sync_titlebar_action(panel_def_t *p)
     tune = p->show_fine_tune && printer_can_fine_tune();
 #endif
     bool was_visible = !lv_obj_has_flag(btn, LV_OBJ_FLAG_HIDDEN);
-    titlebar_show_motoroff(motoroff);
-    titlebar_show_finetune(tune);
+    titlebar_show_action(motoroff, tune);
     if (motoroff || tune) {
         if (lv_obj_get_group(btn) != p->nav_group) lv_group_add_obj(p->nav_group, btn);
     } else {

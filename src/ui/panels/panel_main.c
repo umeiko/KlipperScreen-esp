@@ -21,10 +21,11 @@ static lv_obj_t *card_status;
 static lv_obj_t *menu_btns[6];
 static lv_obj_t *btn_estop;
 static lv_obj_t *btn_restart;
+static int card_state;
 
 static void set_available(lv_obj_t *obj, bool available)
 {
-    if (!obj) return;
+    if (!obj || lv_obj_has_state(obj, LV_STATE_DISABLED) == !available) return;
     if (available) {
         lv_obj_remove_state(obj, LV_STATE_DISABLED);
         lv_obj_set_style_opa(obj, LV_OPA_COVER, 0);
@@ -93,30 +94,28 @@ static void update_state(void)
     };
     printer_state_t s = printer_state();
     bool has_job_detail = s == PRINTER_STATE_PRINTING || s == PRINTER_STATE_PAUSED;
-    lv_obj_set_flag(lbl_progress, LV_OBJ_FLAG_HIDDEN, !has_job_detail);
-    lv_obj_set_flag(lbl_file, LV_OBJ_FLAG_HIDDEN, !has_job_detail);
     bool bambu = settings_load_machine_mode() == MACHINE_MODE_BAMBU;
     bool cloud = bambu && settings_load_bambu_link() == BAMBU_LINK_CLOUD_MONITOR;
     moonraker_conf_t mc;
-    settings_load_moonraker(&mc);
+    bambu_device_conf_t device;
     char fallback_name[24], endpoint[80], identity[160];
     const char *display_name = fallback_name;
     snprintf(fallback_name, sizeof(fallback_name), TR("打印机 %d"),
              settings_load_active_printer() + 1);
     if (bambu) {
-        bambu_device_conf_t device;
         bool has_device = settings_load_bambu_device(&device);
         if (has_device && device.name[0]) display_name = device.name;
         snprintf(endpoint, sizeof(endpoint), "%s · %s",
                  has_device && device.model[0] ? device.model : TR("拓竹"),
                  cloud ? TR("云端") : "LAN");
     } else {
+        settings_load_moonraker(&mc);
         if (mc.name[0]) display_name = mc.name;
         snprintf(endpoint, sizeof(endpoint), "%s",
                  mc.host[0] ? mc.host : TR("未设置"));
     }
     snprintf(identity, sizeof(identity), "%s · %s", display_name, endpoint);
-    lv_label_set_text(lbl_printer, identity);
+    theme_label_update(lbl_printer, identity);
 
     /* 温度和打印页始终保留为监视入口；其余入口由后端能力开放。 */
     set_available(menu_btns[0], true);
@@ -131,47 +130,45 @@ static void update_state(void)
     set_available(btn_restart, printer_has_capability(PRINTER_CAP_FIRMWARE_RESTART));
 
     /* 整卡按状态着色：断连=黄 + 断链图标；Klipper 异常=红 + 感叹号；已连接=绿 + 链接图标 */
-    uint32_t card_col;
-    const lv_image_dsc_t *icon;
-    switch (s) {
-    case PRINTER_STATE_DISCONNECTED: card_col = THEME_COL_WARN;  icon = ui_icon(&img_link_off, &img_link_off_32);         break;
-    case PRINTER_STATE_ERROR:        card_col = THEME_COL_ERROR; icon = ui_icon(&img_alert_circle, &img_alert_circle_32); break;
-    default:                         card_col = THEME_COL_OK;    icon = ui_icon(&img_link, &img_link_32);                 break;
+    /* 只在状态切换时设置样式，避免每次采样都使整张状态卡失效。 */
+    if (card_state != (int)s) {
+        card_state = (int)s;
+        lv_obj_set_flag(lbl_progress, LV_OBJ_FLAG_HIDDEN, !has_job_detail);
+        lv_obj_set_flag(lbl_file, LV_OBJ_FLAG_HIDDEN, !has_job_detail && s != PRINTER_STATE_DISCONNECTED);
+        lv_obj_set_style_text_font(lbl_state, s == PRINTER_STATE_DISCONNECTED ? THEME_FONT_S : THEME_FONT_M, 0);
+        uint32_t card_col;
+        const lv_image_dsc_t *icon;
+        switch (s) {
+        case PRINTER_STATE_DISCONNECTED: card_col = THEME_COL_WARN;  icon = ui_icon(&img_link_off, &img_link_off_32);         break;
+        case PRINTER_STATE_ERROR:        card_col = THEME_COL_ERROR; icon = ui_icon(&img_alert_circle, &img_alert_circle_32); break;
+        default:                         card_col = THEME_COL_OK;    icon = ui_icon(&img_link, &img_link_32);                 break;
+        }
+        lv_obj_set_style_bg_color(card_status, theme_col(card_col), 0);
+        theme_focus_bg(card_status, card_col, LV_OPA_COVER);
+        lv_image_set_src(img_state, icon);
     }
-    lv_obj_set_style_bg_color(card_status, theme_col(card_col), 0);
-    theme_focus_bg(card_status, card_col, LV_OPA_COVER);
-    lv_image_set_src(img_state, icon);
-    lv_obj_set_style_image_recolor(img_state, theme_col(THEME_COL_BG), 0);
-    lv_obj_set_style_text_color(lbl_state, theme_col(THEME_COL_BG), 0);
-    lv_obj_set_style_text_color(lbl_progress, theme_col(THEME_COL_BG), 0);
-    lv_obj_set_style_text_color(lbl_file, theme_col(THEME_COL_BG), 0);
-    lv_obj_set_style_text_color(lbl_printer, theme_col(THEME_COL_BG), 0);
 
     if (s == PRINTER_STATE_DISCONNECTED) {
-        /* 目标地址已在卡片第二行展示，首行只保留高可见状态。 */
-        char buf[96];
-        if (bambu) snprintf(buf, sizeof(buf), "%s", TR("未连接拓竹"));
-        else
-            snprintf(buf, sizeof(buf), "%s", TR("未连接 Moonraker"));
-        lv_label_set_text(lbl_state, buf);
-        lv_obj_set_style_text_font(lbl_state, THEME_FONT_S, 0);
+        /* 左栏仅 76 个基准像素。长断连提示会一直跑马，静置也每帧换页。
+           复用此时空闲的文件名一行显示后端，下一行仍显示打印机和地址。 */
+        theme_label_update(lbl_state, TR("离线"));
+        theme_label_update(lbl_file, bambu ? TR("拓竹") : "Moonraker");
         return;
     }
 
-    lv_obj_set_style_text_font(lbl_state, THEME_FONT_M, 0);
     if (s == PRINTER_STATE_ERROR) {
-        lv_label_set_text(lbl_state, bambu ? TR("打印机异常") : TR("Klipper 异常"));
+        theme_label_update(lbl_state, bambu ? TR("打印机异常") : TR("Klipper 异常"));
     } else {
-        lv_label_set_text(lbl_state, TR(st_text[s]));
+        theme_label_update(lbl_state, TR(st_text[s]));
     }
     if (s == PRINTER_STATE_PRINTING || s == PRINTER_STATE_PAUSED) {
         char progress[16];
         int permille = printer_progress_permille();
         snprintf(progress, sizeof(progress), "%d.%d%%", permille / 10, permille % 10);
-        lv_label_set_text(lbl_progress, progress);
-        lv_label_set_text(lbl_file, printer_filename());
+        theme_label_update(lbl_progress, progress);
+        theme_label_update(lbl_file, printer_filename());
     } else {
-        lv_label_set_text(lbl_progress, "");
+        theme_label_update(lbl_progress, "");
     }
 }
 
@@ -181,6 +178,7 @@ static lv_obj_t *create(void)
     lv_obj_set_style_bg_color(scr, theme_col(THEME_COL_BG), 0);
 
     /* 状态卡片 */
+    card_state = -1;
     card_status = theme_action_card(scr);
     lv_obj_set_size(card_status, ui_content_w(), ui_px(48));
     lv_obj_align(card_status, LV_ALIGN_TOP_MID, 0, THEME_TITLEBAR_H + ui_px(4));
@@ -209,22 +207,22 @@ static lv_obj_t *create(void)
     img_state = theme_img(card_status, ui_icon(&img_link, &img_link_32), THEME_COL_BG);
     lv_obj_align(img_state, LV_ALIGN_TOP_LEFT, 0, ui_px(1));
 
-    lbl_state = theme_label(card_status, "", THEME_FONT_M, THEME_COL_TEXT);
+    lbl_state = theme_label(card_status, "", THEME_FONT_M, THEME_COL_BG);
     lv_obj_set_width(lbl_state, ui_px(76));
     lv_label_set_long_mode(lbl_state, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_align(lbl_state, LV_ALIGN_TOP_LEFT, ui_px(18), 0);
 
-    lbl_progress = theme_label(card_status, "", THEME_FONT_S, THEME_COL_TEXT_DIM);
+    lbl_progress = theme_label(card_status, "", THEME_FONT_S, THEME_COL_BG);
     lv_obj_set_width(lbl_progress, ui_px(76));
     lv_obj_align(lbl_progress, LV_ALIGN_BOTTOM_LEFT, ui_px(18), 0);
 
-    lbl_file = theme_label(card_status, "", THEME_FONT_S, THEME_COL_TEXT_DIM);
+    lbl_file = theme_label(card_status, "", THEME_FONT_S, THEME_COL_BG);
     int inner_w = ui_content_w() - 2 * THEME_PAD;
     lv_obj_set_width(lbl_file, inner_w - ui_px(116));
     lv_label_set_long_mode(lbl_file, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_align(lbl_file, LV_ALIGN_TOP_LEFT, ui_px(112), ui_px(1));
 
-    lbl_printer = theme_label(card_status, "", THEME_FONT_S, THEME_COL_TEXT_DIM);
+    lbl_printer = theme_label(card_status, "", THEME_FONT_S, THEME_COL_BG);
     lv_obj_set_width(lbl_printer, inner_w - ui_px(116));
     lv_label_set_long_mode(lbl_printer, LV_LABEL_LONG_SCROLL_CIRCULAR);
     lv_obj_align(lbl_printer, LV_ALIGN_BOTTOM_LEFT, ui_px(112), 0);

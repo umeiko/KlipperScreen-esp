@@ -93,14 +93,17 @@ static void set_temp_value(lv_obj_t *label, const char *text)
     int width = lv_obj_get_width(label);
     if (width > 0 && lv_text_get_width(text, (uint32_t)strlen(text), font, 0) > width)
         font = ui_font_value_compact();
-    lv_obj_set_style_text_font(label, font, 0);
-    lv_label_set_text(label, text);
+    if (lv_obj_get_style_text_font(label, LV_PART_MAIN) != font)
+        lv_obj_set_style_text_font(label, font, 0);
+    theme_label_update(label, text);
 }
 
 static void arc_anim_cb(void *obj, int32_t value)
 {
-    lv_arc_set_value((lv_obj_t *)obj, value / 10);
-    lv_label_set_text_fmt(lbl_pct, "%ld.%ld%%", (long)(value / 10), (long)(value % 10));
+    if (lv_arc_get_value(obj) != value / 10) lv_arc_set_value(obj, value / 10);
+    char buf[20];
+    snprintf(buf, sizeof(buf), "%ld.%ld%%", (long)(value / 10), (long)(value % 10));
+    theme_label_update(lbl_pct, buf);
 }
 
 static void fmt_time(char *buf, size_t cap, uint32_t seconds)
@@ -109,9 +112,11 @@ static void fmt_time(char *buf, size_t cap, uint32_t seconds)
              (unsigned)((seconds % 3600) / 60), (unsigned)(seconds % 60));
 }
 
-static void set_hidden(lv_obj_t *obj, bool hidden)
+static bool set_hidden(lv_obj_t *obj, bool hidden)
 {
+    if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN) == hidden) return false;
     lv_obj_set_flag(obj, LV_OBJ_FLAG_HIDDEN, hidden);
+    return true;
 }
 
 static void layout_active_buttons(void)
@@ -159,8 +164,8 @@ static void update_ui(void)
                  TR("当前任务"), layer, layers);
     else
         snprintf(task_caption, sizeof(task_caption), "%s", TR("当前任务"));
-    lv_label_set_text(lbl_file_cap, task_caption);
-    lv_label_set_text(lbl_file, shown_file[0] ? shown_file : TR("暂无任务"));
+    theme_label_update(lbl_file_cap, task_caption);
+    theme_label_update(lbl_file, shown_file[0] ? shown_file : TR("暂无任务"));
 
     bool finished = state == PRINTER_STATE_COMPLETE ||
                     (job_active && (state == PRINTER_STATE_STANDBY || state == PRINTER_STATE_ERROR));
@@ -172,22 +177,25 @@ static void update_ui(void)
     else if (state == PRINTER_STATE_ERROR) { state_text = "打印出错"; state_col = THEME_COL_ERROR; }
     else if (finished) { state_text = "已取消"; state_col = THEME_COL_WARN; }
     else if (state == PRINTER_STATE_DISCONNECTED) { state_text = "未连接"; state_col = THEME_COL_WARN; }
-    lv_label_set_text(lbl_state, TR(state_text));
-    lv_obj_set_style_text_color(lbl_state, theme_col(state_col), 0);
-    lv_obj_set_style_arc_color(arc, theme_col(state_col), LV_PART_INDICATOR);
+    theme_label_update(lbl_state, TR(state_text));
+    lv_color_t color = theme_col(state_col);
+    if (!lv_color_eq(lv_obj_get_style_text_color(lbl_state, LV_PART_MAIN), color))
+        lv_obj_set_style_text_color(lbl_state, color, 0);
+    if (!lv_color_eq(lv_obj_get_style_arc_color(arc, LV_PART_INDICATOR), color))
+        lv_obj_set_style_arc_color(arc, color, LV_PART_INDICATOR);
 
     machine_mode_t mode = settings_load_machine_mode();
     const char *mode_text = "Klipper";
     if (mode == MACHINE_MODE_BAMBU)
         mode_text = settings_load_bambu_link() == BAMBU_LINK_LAN ? TR("局域网控制") : TR("云端监视");
-    lv_label_set_text(lbl_mode, mode_text);
+    theme_label_update(lbl_mode, mode_text);
 
     char buf[24];
     fmt_time(buf, sizeof(buf), printer_print_elapsed_s());
-    lv_label_set_text(lbl_elapsed, buf);
+    theme_label_update(lbl_elapsed, buf);
     if (printing) fmt_time(buf, sizeof(buf), printer_print_eta_s());
     else snprintf(buf, sizeof(buf), "--:--:--");
-    lv_label_set_text(lbl_remaining, buf);
+    theme_label_update(lbl_remaining, buf);
     char current[12], target_temp[12], temp_text[32];
     /* 方屏/竖屏的窄右栏只保留当前温度：目标温度可在点入温度页后查看，
        比压缩或裁掉当前值更可靠，也彻底消除多语言标题对数值宽度的影响。 */
@@ -216,21 +224,24 @@ static void update_ui(void)
         ui_anim_to(arc, arc_anim_cb, cur_shown_pct10, target,
                    UI_ANIM_SLOW, lv_anim_path_ease_out);
         cur_shown_pct10 = target;
-    } else {
-        arc_anim_cb(arc, target);
     }
 
-    set_hidden(btn_pause, true);
-    set_hidden(btn_cancel, true);
-    set_hidden(btn_estop, true);
-    set_hidden(btn_restart, true);
-    set_hidden(btn_home, true);
-    set_hidden(readonly_card, true);
-
+    /* 直接计算最终可见性。反复隐藏再显示会让整行按钮每秒重绘并丢失焦点。 */
     printer_capabilities_t caps = printer_capabilities();
-    if (finished) {
-        set_hidden(btn_restart, !(caps & PRINTER_CAP_PRINT_START));
-        set_hidden(btn_home, false);
+    bool active = printing || paused;
+    bool pause = active && (caps & (paused ? PRINTER_CAP_RESUME : PRINTER_CAP_PAUSE));
+    bool cancel = active && (caps & PRINTER_CAP_CANCEL);
+    bool stop = active && (caps & PRINTER_CAP_EMERGENCY_STOP);
+    bool restart = finished && (caps & PRINTER_CAP_PRINT_START);
+    bool read_only = !finished && (active ? !(pause || cancel || stop)
+                                          : mode == MACHINE_MODE_BAMBU && caps == 0);
+    bool relayout = set_hidden(btn_pause, !pause);
+    relayout |= set_hidden(btn_cancel, !cancel);
+    relayout |= set_hidden(btn_estop, !stop);
+    relayout |= set_hidden(btn_restart, !restart);
+    relayout |= set_hidden(btn_home, !finished);
+    set_hidden(readonly_card, !read_only);
+    if (relayout && finished) {
         int gap = ui_gap(6);
         if (lv_obj_has_flag(btn_restart, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_set_size(btn_home, ui_content_w(), ui_px(36));
@@ -242,22 +253,12 @@ static void update_ui(void)
             lv_obj_set_size(btn_home, width, ui_px(36));
             lv_obj_align(btn_home, LV_ALIGN_BOTTOM_RIGHT, -ui_px(8), -ui_px(8));
         }
-    } else if (printing || paused) {
-        bool can_pause = paused ? (caps & PRINTER_CAP_RESUME) : (caps & PRINTER_CAP_PAUSE);
-        set_hidden(btn_pause, !can_pause);
-        set_hidden(btn_cancel, !(caps & PRINTER_CAP_CANCEL));
-        set_hidden(btn_estop, !(caps & PRINTER_CAP_EMERGENCY_STOP));
-        bool read_only = lv_obj_has_flag(btn_pause, LV_OBJ_FLAG_HIDDEN) &&
-                         lv_obj_has_flag(btn_cancel, LV_OBJ_FLAG_HIDDEN) &&
-                         lv_obj_has_flag(btn_estop, LV_OBJ_FLAG_HIDDEN);
-        set_hidden(readonly_card, !read_only);
-        if (!read_only) layout_active_buttons();
-    } else {
-        set_hidden(readonly_card, mode != MACHINE_MODE_BAMBU || caps != 0);
+    } else if (relayout && active && !read_only) {
+        layout_active_buttons();
     }
 
-    lv_label_set_text(lbl_pause_icon, paused ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
-    lv_label_set_text(lbl_pause_text, paused ? TR("继续") : TR("暂停"));
+    theme_label_update(lbl_pause_icon, paused ? LV_SYMBOL_PLAY : LV_SYMBOL_PAUSE);
+    theme_label_update(lbl_pause_text, paused ? TR("继续") : TR("暂停"));
 }
 
 static void on_pause(lv_event_t *e)
@@ -424,6 +425,7 @@ static lv_obj_t *create_job_status(void)
     lv_arc_set_rotation(arc, 270);
     lv_arc_set_bg_angles(arc, 0, 360);
     lv_arc_set_range(arc, 0, 100);
+    cur_shown_pct10 = 0;
     lv_arc_set_value(arc, 0);
     lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_arc_color(arc, theme_col(THEME_COL_ACCENT), LV_PART_INDICATOR);

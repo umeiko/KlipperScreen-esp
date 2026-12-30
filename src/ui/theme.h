@@ -68,6 +68,8 @@ lv_obj_t *theme_menu_button(lv_obj_t *parent, const char *icon, const char *text
 
 /* 文本标签 */
 lv_obj_t *theme_label(lv_obj_t *parent, const char *text, const lv_font_t *font, uint32_t col_hex);
+/* 已完成翻译/格式化的动态文本。值没变时保留滚动位置，也不触发重绘。 */
+void theme_label_update(lv_obj_t *label, const char *text);
 
 /* A8 图片图标（assets/icons.h），recolor 着色 */
 lv_obj_t *theme_img(lv_obj_t *parent, const lv_image_dsc_t *src, uint32_t col_hex);

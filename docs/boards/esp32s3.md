@@ -138,7 +138,7 @@ Power the DevKit over USB-C. The panel uses BGR colour order with inversion off;
 Logical resolution **800×480**.
 
 - MCU: ESP32-S3, 16MB flash + PSRAM (dual framebuffers, 2×768KB in PSRAM)
-- Display: ST7262 RGB parallel (RGB565), PCLK **must be 16MHz**; custom rgb44 driver
+- The ST7262 RGB565 display uses the rgb44 driver at a **14.5 MHz** pixel clock. See the [display test results](../jc8048w550-rgb-display-guide.md#13-issue-10) (Chinese).
 - Touch: GT911 capacitive, I2C0, polled without INT, no calibration needed
 - Backlight: GPIO2, active high
 

@@ -10,6 +10,7 @@
 #include "widgets/confirm.h"
 #include "ui_anim.h"
 #include <time.h>
+#include <stdio.h>
 
 static lv_obj_t *bar;
 static lv_obj_t *btn_back;
@@ -80,7 +81,7 @@ void titlebar_init(void)
     lv_obj_align(btn_back, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_add_event_cb(btn_back, back_cb, LV_EVENT_CLICKED, NULL);
 
-    /* 右上角关闭电机按钮（M84）：默认隐藏，仅移动面板经 titlebar_show_motoroff 打开 */
+    /* 右上角关闭电机按钮（M84）：默认隐藏，与打印页的微调键复用 */
     btn_motoroff = theme_button(bar, NULL, NULL, 0);
     lv_obj_set_size(btn_motoroff, ui_px(44), THEME_TITLEBAR_H - ui_px(4));
     lv_obj_align(btn_motoroff, LV_ALIGN_RIGHT_MID, -ui_px(2), 0);
@@ -148,29 +149,21 @@ void titlebar_refresh(void)
 lv_obj_t *titlebar_back_button(void) { return btn_back; }
 lv_obj_t *titlebar_motoroff_button(void) { return btn_motoroff; }
 
-void titlebar_show_motoroff(int show)
+void titlebar_show_action(int motoroff, int tune)
 {
-    lv_obj_remove_flag(ic_motor, LV_OBJ_FLAG_HIDDEN);
-    if (show) lv_obj_remove_flag(btn_motoroff, LV_OBJ_FLAG_HIDDEN);
-    else      lv_obj_add_flag(btn_motoroff, LV_OBJ_FLAG_HIDDEN);
-    title_update_width();
-}
-
-void titlebar_show_finetune(int show)
-{
+    /* 先算出最终状态，避免每个 tick 都把微调键切回电机键再打开。 */
+    bool hidden = !(motoroff || tune);
 #if BSP_HAS_FINE_TUNE
-    show_tune = show;
-    if (show) {
-        lv_obj_add_flag(ic_motor, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(ic_tune, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_remove_flag(btn_motoroff, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(ic_tune, LV_OBJ_FLAG_HIDDEN);
+    if (show_tune != tune) {
+        show_tune = tune;
+        lv_obj_set_flag(ic_motor, LV_OBJ_FLAG_HIDDEN, tune);
+        lv_obj_set_flag(ic_tune, LV_OBJ_FLAG_HIDDEN, !tune);
     }
-    title_update_width();
-#else
-    LV_UNUSED(show);
 #endif
+    if (lv_obj_has_flag(btn_motoroff, LV_OBJ_FLAG_HIDDEN) != hidden) {
+        lv_obj_set_flag(btn_motoroff, LV_OBJ_FLAG_HIDDEN, hidden);
+        title_update_width();
+    }
 }
 
 void titlebar_show_temps(int show)
@@ -199,23 +192,29 @@ void titlebar_set(const char *title, int show_back)
 
 void titlebar_tick(void)
 {
+    char text[24];
     if (show_clock) {
         /* 主面板标题位显示 HH:MM；SNTP 未同步到时先占位 */
         time_t t = time(NULL);
         if (t < 1767225600) {   /* 2026-01-01，小于此值认为未同步 */
-            lv_label_set_text(lbl_title, "--:--");
+            theme_label_update(lbl_title, "--:--");
         } else {
             struct tm *tmv = localtime(&t);   /* 可移植性优先（MinGW 无 localtime_r），LVGL 单线程调用 */
-            if (tmv)
-                lv_label_set_text_fmt(lbl_title, "%02d:%02d", tmv->tm_hour, tmv->tm_min);
+            if (tmv) {
+                snprintf(text, sizeof(text), "%02d:%02d", tmv->tm_hour, tmv->tm_min);
+                theme_label_update(lbl_title, text);
+            }
         }
     }
-    lv_label_set_text_fmt(lbl_ext, "%d" "\xC2\xB0", (int)(printer_temp_ext() + 0.5f));
-    lv_label_set_text_fmt(lbl_bed, "%d" "\xC2\xB0", (int)(printer_temp_bed() + 0.5f));
+    snprintf(text, sizeof(text), "%d" "\xC2\xB0", (int)(printer_temp_ext() + 0.5f));
+    theme_label_update(lbl_ext, text);
+    snprintf(text, sizeof(text), "%d" "\xC2\xB0", (int)(printer_temp_bed() + 0.5f));
+    theme_label_update(lbl_bed, text);
 
     /* 连接中=橙，已连接=绿，未连接=灰 */
     uint32_t col = THEME_COL_TEXT_DIM;
     if (bsp_wifi_status() == BSP_WIFI_CONNECTING) col = THEME_COL_WARN;
     else if (bsp_wifi_connected())                col = THEME_COL_OK;
-    lv_obj_set_style_text_color(lbl_wifi, theme_col(col), 0);
+    if (!lv_color_eq(lv_obj_get_style_text_color(lbl_wifi, LV_PART_MAIN), theme_col(col)))
+        lv_obj_set_style_text_color(lbl_wifi, theme_col(col), 0);
 }

@@ -158,6 +158,12 @@ lv_obj_t *theme_label(lv_obj_t *parent, const char *text, const lv_font_t *font,
     return lbl;
 }
 
+void theme_label_update(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0)
+        lv_label_set_text(label, text);
+}
+
 lv_obj_t *theme_img(lv_obj_t *parent, const lv_image_dsc_t *src, uint32_t col_hex)
 {
     lv_obj_t *img = lv_image_create(parent);

@@ -110,7 +110,7 @@ Klipper 远程显示屏：ESP32 固件（ESP-IDF 5.5.5）+ 桌面端（Windows M
 
 - **厂商 Arduino_GFX demo（`tmp/pio_music`，PCLK 16MHz）：画面稳定**。硬件/时序无恙。
 - **IDF 5.5.5 官方 rgbtest 例程（`tmp/rgbtest`）：稳定**。
-- PCLK 必须 16MHz；12MHz 下面板不同步退自检变色（黑红白绿蓝循环）。
+- JC8048W550 当前 PCLK 为 14.5 MHz。#10 复测时 16 MHz 切页抖动，15 MHz 滚动轻微闪烁，14 MHz 开机白屏，12 MHz 循环变色。实测方法见显示指南第 13 节。
 - **GFX 的 `Arduino_ESP32RGBPanel` 底层就是 `esp_lcd_new_rgb_panel`**（见 `tmp/pio_music/lib/Arduino_GFX-master/src/databus/Arduino_ESP32RGBPanel.cpp`）——与我们是同一个 IDF 驱动。GFX 稳定的秘诀不在驱动而在用法：**拿到 fb 指针后直接 CPU 写 fb，从不再调 draw_bitmap、从不 msync、从不等 vsync**。注意：GFX 不显式 msync 也能显示正确，是靠每次 flush 近百 KB 的 memcpy 制造 cache 驱逐压力被动回写脏行——**不是**因为"EDMA 经 cache 读 PSRAM 与 CPU 天然一致"（此说法已被证伪，见下方最终方案第 5 条）。
 - IDF 驱动 `esp_lcd_panel_rgb.c` 的 `rgb_panel_draw_bitmap`：非 direct 路径每次 flush 都 `esp_cache_msync` **整帧 768KB**（686 行附近）；direct 路径（699 行）只刷脏行。整帧 msync 曾高度怀疑是"每秒抽风"（对上 1Hz 时钟刷新）的元凶。
 

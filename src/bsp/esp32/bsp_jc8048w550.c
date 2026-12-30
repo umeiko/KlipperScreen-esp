@@ -34,6 +34,7 @@
 #include "freertos/task.h"
 
 #include "rgb44.h"
+#include "jc8048_backlight.h"
 
 /* ---------- 引脚定义（JC8048W550 官方例程） ---------- */
 /* RGB LCD：16bit 565，数据序 B0..B4,G0..G5,R0..R4 */
@@ -54,7 +55,9 @@
 
 #define LCD_H_RES      800
 #define LCD_V_RES      480
-#define LCD_PCLK_HZ    (16 * 1000 * 1000)
+/* #10: 16 MHz 转场时 DMA 欠载，14 MHz 实机白屏。14.5 MHz 保留原消隐、
+   DIRECT 双缓冲和 VSYNC 换页，给 PSRAM 留出带宽。详见显示指南。 */
+#define LCD_PCLK_HZ    (14500 * 1000)
 
 static const char *TAG = "bsp";
 
@@ -99,21 +102,10 @@ void bsp_disp_set_invert(bool en)    { LV_UNUSED(en); }
 void bsp_disp_set_rotate180(bool en) { LV_UNUSED(en); }
 void bsp_disp_set_mirror_x(bool en)  { LV_UNUSED(en); }
 
-/* 背光亮度：滑杆 0-100，经 bsp_set_brightness 分段映射到占空比 */
-static uint8_t bl_duty = 255;
-
-/* 本板背光硬件曲线特殊：占空比 80% 以下几乎不可见，可见亮度全挤在 80~100%。
-   反向补偿：滑杆 5% → 占空比 80%，滑杆 100% → 100%，分段线性；
-   滑杆 0 仍为全灭（息屏逻辑另行处理，不经此函数） */
+/* GPIO2 维持 5 kHz。直接换算为 12 位计数，避免 85%→86% 跨整档。 */
 static void backlight_apply(int pct)
 {
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    int duty_pct;
-    if (pct <= 5) duty_pct = pct * 16;                 /* 0..5   → 0..80 */
-    else          duty_pct = 80 + (pct - 5) * 20 / 95; /* 5..100 → 80..100 */
-    bl_duty = (uint8_t)(duty_pct * 255 / 100);
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, bl_duty);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, jc8048_backlight_duty(pct));
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
@@ -132,7 +124,6 @@ void bsp_fade_out(uint32_t ms)
     }
     ledc_set_fade_with_time(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0, ms);
     ledc_fade_start(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, LEDC_FADE_WAIT_DONE);
-    bl_duty = 0;
 
     /* 渐暗后整屏推黑：否则帧缓冲残留旧画面，下次上电瞬间会闪一下 */
     memset(fb0, 0, LCD_H_RES * LCD_V_RES * 2);
@@ -197,7 +188,7 @@ static void touch_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 
 /* 渲染耗时统计（排障用）：handler=lv_timer_handler 总耗时（含等 vsync），
    work=纯渲染+msync 耗时（扣除 flush_cb 里的换页等待）。
-   work 超过帧周期 25.6ms 才会真正掉帧 judder；handler 超期可能只是正常等 vsync。 */
+   work 超过帧周期 28.3ms 才会真正掉帧 judder；handler 超期可能只是正常等 vsync。 */
 static uint32_t render_calls, render_total_us, render_max_us;
 static uint32_t work_total_us, work_max_us;
 
@@ -250,7 +241,7 @@ void bsp_init(void)
     /* 背光：LEDC PWM（GPIO2，高电平点亮），亮度由 bsp_set_brightness 调节 */
     ledc_timer_config_t bl_timer = {
         .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = LEDC_TIMER_8_BIT,
+        .duty_resolution = JC8048_PWM_BITS,
         .timer_num = LEDC_TIMER_0,
         .freq_hz = 5000,
         .clk_cfg = LEDC_AUTO_CLK,
@@ -261,7 +252,7 @@ void bsp_init(void)
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel = LEDC_CHANNEL_0,
         .timer_sel = LEDC_TIMER_0,
-        .duty = 255,
+        .duty = JC8048_PWM_MAX,
         .hpoint = 0,
     };
     ESP_ERROR_CHECK(ledc_channel_config(&bl_ch));
@@ -269,7 +260,7 @@ void bsp_init(void)
 
     /* RGB LCD（ST7262 800x480）：自研 rgb44 驱动（IDF 4.4 传输模型：
        auto_next_frame=false + 一次性 DMA 链 + vsync 全量重启，欠载帧下帧
-       必然自愈），双 fb PSRAM + vsync 换页。时序参数同厂商例程 */
+       必然自愈），双 fb PSRAM + vsync 换页。保留厂商例程的同步与消隐参数 */
     rgb44_config_t rgb_cfg = {
         .timing = {
             .pclk_hz = LCD_PCLK_HZ,
